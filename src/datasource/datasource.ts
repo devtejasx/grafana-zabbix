@@ -43,6 +43,20 @@ import { trackRequest } from './tracking';
 import { from, map, Observable, switchMap } from 'rxjs';
 import { getDataSourceInstanceSettings } from '@grafana/plugin-compat/datasources';
 
+function getTestErrorMessage(error: any): string {
+  if (error instanceof ZabbixAPIError) {
+    return error.message;
+  }
+  if (error?.data?.message) {
+    return error.data.message;
+  }
+  return typeof error === 'string' ? error : 'Could not connect to given url';
+}
+
+function rejectTest(message: string) {
+  return Promise.reject({ status: 'error', message, error: new HealthCheckError(message, {}) });
+}
+
 export class ZabbixDatasource extends DataSourceWithBackend<ZabbixMetricsQuery, ZabbixDSOptions> {
   trends: boolean;
   trendsFrom: string;
@@ -765,45 +779,30 @@ export class ZabbixDatasource extends DataSourceWithBackend<ZabbixMetricsQuery, 
    * Test connection to Zabbix API and external history DB.
    */
   async testDatasource() {
+    let testResult;
     try {
-      const testResult = await super.testDatasource();
-      const dbConnectorStatus = await this.zabbix.testDataSource();
-      let message = testResult.message;
-      if (dbConnectorStatus) {
-        message += `, DB connector type: ${dbConnectorStatus.dsType}, DB connector name: ${dbConnectorStatus.dsName}`;
-      }
-      return {
-        status: testResult.status,
-        message: message,
-        title: testResult.status,
-      };
-    } catch (error: any) {
-      if (error instanceof ZabbixAPIError) {
-        return Promise.reject({
-          status: 'error',
-          message: error.message,
-          error: new HealthCheckError(error.message, {}),
-        });
-      } else if (error.data && error.data.message) {
-        return Promise.reject({
-          status: 'error',
-          message: error.data.message,
-          error: new HealthCheckError(error.data.message, {}),
-        });
-      } else if (typeof error === 'string') {
-        return Promise.reject({
-          status: 'error',
-          message: error,
-          error: new HealthCheckError(error, {}),
-        });
-      } else {
-        return Promise.reject({
-          status: 'error',
-          message: 'Could not connect to given url',
-          error: new HealthCheckError('Could not connect to given url', {}),
-        });
-      }
+      testResult = await super.testDatasource();
+    } catch (error) {
+      return rejectTest(getTestErrorMessage(error));
     }
+
+    let dbConnectorStatus;
+    try {
+      dbConnectorStatus = await this.zabbix.testDataSource();
+    } catch (error) {
+      // Zabbix itself works, so say which of the two connections failed
+      return rejectTest(`${testResult.message}, but the DB connector failed: ${getTestErrorMessage(error)}`);
+    }
+
+    let message = testResult.message;
+    if (dbConnectorStatus) {
+      message += `, DB connector type: ${dbConnectorStatus.dsType}, DB connector name: ${dbConnectorStatus.dsName}`;
+    }
+    return {
+      status: testResult.status,
+      message: message,
+      title: testResult.status,
+    };
   }
 
   ////////////////
